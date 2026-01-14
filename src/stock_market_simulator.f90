@@ -45,7 +45,8 @@ contains
 
          call ob%initialize(params)
          call initialize_book_recorder(book_recorder, DEFAULT_BOOK_DEPTH)
-         call run_simulation(ob, params, recorder, book_recorder)
+         call run_simulation(ob, params, recorder, book_recorder, results_dir // "/" // params%ticker // "_actors.csv", &
+            results_dir // "/" // params%ticker // "_actor_snapshots.csv")
 
          call output_tick_csv(recorder, results_dir // "/" // params%ticker // "_ticks.csv")
          call output_fix_ticks(recorder, params%ticker, results_dir // "/" // params%ticker // "_ticks.fix")

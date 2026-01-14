@@ -8,14 +8,15 @@ module simulation_mod
    use orderbook_action_mod
    use book_action_types_mod
    use liquidity_generator_mod
-   use hft_generator_mod
-   use flow_generator_mod
    use stop_trigger_generator_mod
    use cancel_decay_generator_mod
    use lp_quote_generator_mod
    use peg_generator_mod
    use shock_generator_mod
    use auction_generator_mod
+   use actor_manager_mod
+   use actor_output_mod
+   use actor_snapshot_output_mod
    implicit none
    private
    public :: run_simulation
@@ -93,11 +94,13 @@ contains
       end if
    end function check_circuit_breaker
 
-   subroutine run_simulation(ob, params, recorder, book_recorder)
+   subroutine run_simulation(ob, params, recorder, book_recorder, actor_output_path, actor_snapshot_path)
       type(OrderBook), intent(inout) :: ob
       type(MarketParams), intent(inout) :: params
       type(TickRecorder), intent(inout) :: recorder
       type(BookSnapshotRecorder), intent(inout) :: book_recorder
+      character(len=*), intent(in), optional :: actor_output_path
+      character(len=*), intent(in), optional :: actor_snapshot_path
       integer :: step, simulated_minute
       real(dp) :: sentiment, vol_multiplier, prev_price, progress
       logical :: circuit_breaker_triggered
@@ -107,8 +110,11 @@ contains
       real(dp) :: price_anchor
       integer :: breaker_cooldown
       type(BookActionGenerator), allocatable :: generators(:)
-      type(BookAction), allocatable :: actions(:), tmp_actions(:)
+      type(BookAction), allocatable :: actions(:), tmp_actions(:), actor_actions(:)
+      type(Trade), allocatable :: trades(:)
       integer :: g
+      type(ActorManager) :: actor_mgr
+      type(ActorSnapshotWriter) :: actor_snapshot_writer
 
       sentiment = 0.0_dp
       simulated_minute = params%market_open_min
@@ -117,17 +123,19 @@ contains
       verbose = .false.
       price_anchor = ob%last_trade_price
       breaker_cooldown = 0
-      allocate(generators(9))
+      allocate(generators(7))
       generators(1) = make_liquidity_generator()
-      generators(2) = make_hft_generator()
-      generators(3) = make_flow_generator()
-      generators(4) = make_stop_trigger_generator()
-      generators(5) = make_cancel_decay_generator()
-      generators(6) = make_lp_quote_generator()
-      generators(7) = make_peg_generator()
-      generators(8) = make_shock_generator()
-      generators(9) = make_auction_generator()
+      generators(2) = make_stop_trigger_generator()
+      generators(3) = make_cancel_decay_generator()
+      generators(4) = make_lp_quote_generator()
+      generators(5) = make_peg_generator()
+      generators(6) = make_shock_generator()
+      generators(7) = make_auction_generator()
       call clear_actions(actions)
+      call actor_mgr%initialize(params)
+      if (present(actor_snapshot_path) .and. params%actor_snapshot_frequency > 0) then
+         call actor_snapshot_writer%open_writer(actor_snapshot_path)
+      end if
 
       do step = 1, params%simulation_steps
          progress = 100.0_dp * real(step) / real(params%simulation_steps)
@@ -143,18 +151,27 @@ contains
          end if
 
          call clear_actions(actions)
+         call actor_mgr%update_population(ob, params)
 
          if (breaker_cooldown > 0) then
             breaker_cooldown = breaker_cooldown - 1
          else
+            if (allocated(actor_actions)) deallocate(actor_actions)
+            call actor_mgr%generate_actions(ob, params, current_time, price_anchor, sentiment, vol_multiplier, &
+               actor_actions)
+            call append_actions(actions, actor_actions)
             do g = 1, size(generators)
+               if (allocated(tmp_actions)) deallocate(tmp_actions)
                call generators(g)%generate(ob, params, current_time, price_anchor, sentiment, vol_multiplier, &
                   tmp_actions, generators(g)%state)
                call append_actions(actions, tmp_actions)
             end do
          end if
 
-         if (allocated(actions)) call ob%apply_actions(actions, params)
+         if (allocated(trades)) deallocate(trades)
+         allocate(trades(0))
+         if (allocated(actions)) call ob%apply_actions(actions, params, trades)
+         call actor_mgr%apply_trades(trades, params)
 
          if (check_circuit_breaker(prev_price, ob%last_trade_price, params)) then
             circuit_breaker_triggered = .true.
@@ -166,6 +183,11 @@ contains
          tick_timestamp = current_time
          call recorder%record_tick(tick_timestamp, ob%last_trade_price)
          call book_recorder%record_snapshot(ob, tick_timestamp)
+         if (actor_snapshot_writer%is_open) then
+            if (mod(step, params%actor_snapshot_frequency) == 0) then
+               call actor_snapshot_writer%record_snapshot(actor_mgr, tick_timestamp)
+            end if
+         end if
          simulated_minute = simulated_minute + 1
 
          ! Periodic cleanup of expired orders:
@@ -180,6 +202,11 @@ contains
 
          ! call sleep_seconds(params%sim_step_seconds)
       end do
+      if (present(actor_output_path)) then
+         call output_actor_ledger(actor_mgr, actor_output_path, include_inactive=.true.)
+      end if
+      call actor_snapshot_writer%close_writer()
+      call actor_mgr%cleanup()
    end subroutine run_simulation
 
 end module simulation_mod

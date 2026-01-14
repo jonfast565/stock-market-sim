@@ -67,6 +67,17 @@ module parameters_mod
       integer        :: order_cleanup_frequency
       integer        :: order_max_capacity
       integer        :: order_initial_capacity
+
+      integer     :: actor_max_count
+      integer     :: actor_initial_count
+      real(dp)    :: actor_entry_probability
+      real(dp)    :: actor_exit_probability
+      real(dp)    :: actor_action_probability
+      real(dp)    :: actor_institutional_fraction
+      real(dp)    :: actor_hft_fraction
+      real(dp)    :: actor_initial_cash_min
+      real(dp)    :: actor_initial_cash_max
+      integer     :: actor_snapshot_frequency
    contains
       procedure :: initialize   => initialize_params
       procedure :: tweak_params => tweak_params_impl
@@ -140,6 +151,17 @@ contains
       this%order_cleanup_frequency = 10000
       this%order_max_capacity = 10000000
       this%order_initial_capacity = 1000
+
+      this%actor_max_count = 200000
+      this%actor_initial_count = 10000
+      this%actor_entry_probability = 0.02_dp
+      this%actor_exit_probability = 0.01_dp
+      this%actor_action_probability = 0.02_dp
+      this%actor_institutional_fraction = 0.10_dp
+      this%actor_hft_fraction = 0.05_dp
+      this%actor_initial_cash_min = 10000.0_dp
+      this%actor_initial_cash_max = 1000000.0_dp
+      this%actor_snapshot_frequency = 1000
    end subroutine initialize_params
 
    subroutine tweak_params_impl(this, tweak_factor)

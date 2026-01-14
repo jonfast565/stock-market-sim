@@ -14,6 +14,7 @@ module book_action_types_mod
       integer           :: peak = 0
       real(dp)          :: timestamp = 0.0_dp
       integer           :: order_id = -1
+      integer           :: actor_id = -1
    end type BookAction
 
 contains

@@ -16,6 +16,7 @@ module order_mod
       integer         :: peak
       integer         :: visible_quantity
       integer         :: hidden_quantity
+      integer         :: actor_id = -1
    contains
       procedure :: update_visibility => update_order_visibility
    end type Order
@@ -68,7 +69,7 @@ contains
       end if
    end subroutine update_order_visibility
 
-   function create_order(order_id, side, order_type, quantity, timestamp, price, stop_price, peak) result(new_order)
+   function create_order(order_id, side, order_type, quantity, timestamp, price, stop_price, peak, actor_id) result(new_order)
       integer, intent(in)         :: order_id
       character(len=*), intent(in):: side
       character(len=*), intent(in):: order_type
@@ -77,6 +78,7 @@ contains
       real(dp), intent(in), optional :: price
       real(dp), intent(in), optional :: stop_price
       integer, intent(in), optional :: peak
+      integer, intent(in), optional :: actor_id
       type(Order) :: new_order
 
       if (.not. is_valid_side(side)) then
@@ -119,6 +121,8 @@ contains
       if (present(stop_price)) new_order%stop_price = stop_price
       new_order%peak = 0
       if (present(peak)) new_order%peak = peak
+      new_order%actor_id = -1
+      if (present(actor_id)) new_order%actor_id = actor_id
       call new_order%update_visibility()
    end function create_order
 

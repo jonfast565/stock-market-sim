@@ -126,7 +126,7 @@ contains
       integer :: unit
 
       open(newunit=unit, file=filename, action="write", status="replace")
-      write(unit,'(A)') "timestamp_ms,event,order_id,side,order_type,price,remaining_qty,visible_qty,stop_price"
+      write(unit,'(A)') "timestamp_ms,event,order_id,actor_id,side,order_type,price,remaining_qty,visible_qty,stop_price"
       call write_collection(unit, timestamp_ms, "snapshot", ob%buy_limit_orders)
       call write_collection(unit, timestamp_ms, "snapshot", ob%sell_limit_orders)
       call write_collection(unit, timestamp_ms, "snapshot", ob%buy_market_orders)
@@ -143,8 +143,9 @@ contains
       integer :: i
 
       do i = 1, collection%count
-         write(unit,'(I0,"," ,A,"," ,I0,"," ,A,"," ,A,"," ,F12.4,"," ,I0,"," ,I0,"," ,F12.4)') &
-            timestamp_ms, trim(event), collection%orders(i)%order_id, trim(collection%orders(i)%side), &
+         write(unit,'(I0,"," ,A,"," ,I0,"," ,I0,"," ,A,"," ,A,"," ,F12.4,"," ,I0,"," ,I0,"," ,F12.4)') &
+            timestamp_ms, trim(event), collection%orders(i)%order_id, collection%orders(i)%actor_id, &
+            trim(collection%orders(i)%side), &
             trim(collection%orders(i)%order_type), collection%orders(i)%price, collection%orders(i)%remaining_quantity, &
             collection%orders(i)%visible_quantity, collection%orders(i)%stop_price
       end do

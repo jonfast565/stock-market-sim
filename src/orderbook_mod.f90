@@ -8,13 +8,23 @@ module orderbook_mod
    use utils
    implicit none
    private
-   public :: OrderBook, OrderCollection
+   public :: OrderBook, OrderCollection, Trade
 
    type :: OrderCollection
       type(Order), allocatable :: orders(:)
       integer :: count = 0
       integer :: capacity = 0
    end type OrderCollection
+
+   type :: Trade
+      integer(int64) :: timestamp_ms = 0
+      integer :: quantity = 0
+      real(dp) :: price = 0.0_dp
+      integer :: buy_order_id = -1
+      integer :: sell_order_id = -1
+      integer :: buy_actor_id = -1
+      integer :: sell_actor_id = -1
+   end type Trade
 
    type :: OrderBook
       type(OrderCollection) :: buy_limit_orders
@@ -39,6 +49,7 @@ module orderbook_mod
       procedure :: cleanup_expired_orders => cleanup_expired_orders
       procedure :: get_depth_snapshot => get_depth_snapshot_proc
       procedure :: apply_actions      => apply_actions_proc
+      procedure :: cancel_orders_by_actor => cancel_orders_by_actor_proc
    end type OrderBook
 
 contains
@@ -84,7 +95,7 @@ contains
          new_order, max_capacity, descending)
    end subroutine append_sorted_to_collection
 
-   subroutine add_order_proc(this, side, order_type, quantity, params, price, stop_price, peak, order_time)
+   subroutine add_order_proc(this, side, order_type, quantity, params, price, stop_price, peak, order_time, actor_id)
       class(OrderBook), intent(inout) :: this
       character(len=*), intent(in) :: side, order_type
       integer, intent(in) :: quantity
@@ -93,10 +104,17 @@ contains
       real(dp), intent(in), optional :: stop_price
       integer, intent(in), optional :: peak
       real(dp), intent(in), optional :: order_time
-      call add_order_with_id(this, side, order_type, quantity, params, price, stop_price, peak, order_time)
+      integer, intent(in), optional :: actor_id
+      if (present(actor_id)) then
+         call add_order_with_id(this, side, order_type, quantity, params, price, stop_price, peak, order_time, &
+            actor_id=actor_id)
+      else
+         call add_order_with_id(this, side, order_type, quantity, params, price, stop_price, peak, order_time)
+      end if
    end subroutine add_order_proc
 
-   subroutine add_order_with_id(this, side, order_type, quantity, params, price, stop_price, peak, order_time, assigned_id)
+   subroutine add_order_with_id(this, side, order_type, quantity, params, price, stop_price, peak, order_time, &
+      assigned_id, actor_id, trades)
       class(OrderBook), intent(inout) :: this
       character(len=*), intent(in) :: side, order_type
       integer, intent(in) :: quantity
@@ -106,16 +124,23 @@ contains
       integer, intent(in), optional :: peak
       real(dp), intent(in), optional :: order_time
       integer, intent(in), optional :: assigned_id
+      integer, intent(in), optional :: actor_id
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
       type(Order) :: new_order
       real(dp) :: order_price
       real(dp) :: current_time
       integer :: local_id
+      integer :: local_actor_id
+      integer(int64) :: timestamp_ms
 
       if (.not. is_valid_side(side)) return
       if (.not. is_valid_order_type(order_type)) return
 
       current_time = real(this%order_count, dp)
       if (present(order_time)) current_time = order_time
+      timestamp_ms = int(current_time, int64)
+      local_actor_id = -1
+      if (present(actor_id)) local_actor_id = actor_id
       if (present(assigned_id)) then
          local_id = assigned_id
       else
@@ -133,18 +158,18 @@ contains
       if (present(peak)) then
          if (present(stop_price)) then
             new_order = create_order(local_id, side, order_type, quantity, current_time, &
-               order_price, stop_price, peak)
+               order_price, stop_price, peak, actor_id=local_actor_id)
          else
             new_order = create_order(local_id, side, order_type, quantity, current_time, &
-               order_price, peak=peak)
+               order_price, peak=peak, actor_id=local_actor_id)
          end if
       else
          if (present(stop_price)) then
             new_order = create_order(local_id, side, order_type, quantity, current_time, &
-               order_price, stop_price)
+               order_price, stop_price, actor_id=local_actor_id)
          else
             new_order = create_order(local_id, side, order_type, quantity, current_time, &
-               order_price)
+               order_price, actor_id=local_actor_id)
          end if
       endif
 
@@ -154,7 +179,11 @@ contains
          else
             call append_to_collection(this%sell_market_orders, new_order, params%order_max_capacity)
          end if
-         call this%match_market_orders()
+         if (present(trades)) then
+            call this%match_market_orders(trades=trades, timestamp_ms=timestamp_ms)
+         else
+            call this%match_market_orders()
+         end if
 
       else if (trim(order_type) == 'limit' .or. trim(order_type) == 'iceberg') then
          if (trim(side) == 'buy') then
@@ -162,7 +191,11 @@ contains
          else
             call append_sorted_to_collection(this%sell_limit_orders, new_order, params%order_max_capacity, .false.)
          end if
-         call this%match_limit_orders()
+         if (present(trades)) then
+            call this%match_limit_orders(trades=trades, timestamp_ms=timestamp_ms)
+         else
+            call this%match_limit_orders()
+         end if
 
       else if (trim(order_type) == 'stop') then
          call append_to_collection(this%stop_orders, new_order, params%order_max_capacity)
@@ -193,6 +226,32 @@ contains
       if (.not. found_flag) call remove_from_collection(this%sell_market_orders, order_id, found_flag)
       if (.not. found_flag) call remove_from_collection(this%stop_orders, order_id, found_flag)
    end subroutine cancel_order_proc
+
+   subroutine cancel_orders_by_actor_proc(this, actor_id)
+      class(OrderBook), intent(inout) :: this
+      integer, intent(in) :: actor_id
+
+      call remove_orders_by_actor(this%buy_limit_orders, actor_id)
+      call remove_orders_by_actor(this%sell_limit_orders, actor_id)
+      call remove_orders_by_actor(this%buy_market_orders, actor_id)
+      call remove_orders_by_actor(this%sell_market_orders, actor_id)
+      call remove_orders_by_actor(this%stop_orders, actor_id)
+   end subroutine cancel_orders_by_actor_proc
+
+   subroutine remove_orders_by_actor(collection, actor_id)
+      type(OrderCollection), intent(inout) :: collection
+      integer, intent(in) :: actor_id
+      integer :: i
+
+      i = 1
+      do while (i <= collection%count)
+         if (collection%orders(i)%actor_id == actor_id) then
+            call remove_element(collection%orders, collection%count, i)
+         else
+            i = i + 1
+         end if
+      end do
+   end subroutine remove_orders_by_actor
 
    subroutine trigger_stop_orders_proc(this)
       class(OrderBook), intent(inout) :: this
@@ -269,81 +328,67 @@ contains
       end do
    end function pro_rata_allocation_proc
 
-   integer function available_at_price(collection, price) result(total)
-      type(OrderCollection), intent(in) :: collection
-      real(dp), intent(in) :: price
-      integer :: i
-
-      total = 0
-      do i = 1, collection%count
-         if (collection%orders(i)%price /= price) exit
-         total = total + collection%orders(i)%visible_quantity
-      end do
-   end function available_at_price
-
-   subroutine fill_at_price(collection, target_qty, price, filled_qty)
-      type(OrderCollection), intent(inout) :: collection
-      integer, intent(in) :: target_qty
-      real(dp), intent(in) :: price
-      integer, intent(out) :: filled_qty
-      integer :: remaining, i, fill_qty
-
-      remaining = target_qty
-      filled_qty = 0
-      i = 1
-      do while (remaining > 0 .and. i <= collection%count)
-         if (collection%orders(i)%price /= price) exit
-         fill_qty = min(collection%orders(i)%visible_quantity, remaining)
-         collection%orders(i)%remaining_quantity = collection%orders(i)%remaining_quantity - fill_qty
-         call collection%orders(i)%update_visibility()
-         remaining = remaining - fill_qty
-         filled_qty = filled_qty + fill_qty
-         if (collection%orders(i)%remaining_quantity <= 0) then
-            call remove_element(collection%orders, collection%count, i)
-         else
-            i = i + 1
-         end if
-      end do
-   end subroutine fill_at_price
-
-   subroutine match_market_side(market_orders, limit_orders, last_trade_price, progressed)
+   subroutine match_market_side(market_orders, limit_orders, last_trade_price, progressed, trades, timestamp_ms)
       type(OrderCollection), intent(inout) :: market_orders
       type(OrderCollection), intent(inout) :: limit_orders
       real(dp), intent(inout) :: last_trade_price
       logical, intent(out) :: progressed
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
+      integer(int64), intent(in), optional :: timestamp_ms
       real(dp) :: best_price
-      integer :: available, trade_qty, filled
+      integer :: trade_qty, i
+      logical :: did_trade
 
       progressed = .false.
       if (market_orders%count == 0 .or. limit_orders%count == 0) return
 
       do while (market_orders%count > 0 .and. limit_orders%count > 0)
          best_price = limit_orders%orders(1)%price
-         available = available_at_price(limit_orders, best_price)
-         if (available <= 0) exit
+         i = 1
+         did_trade = .false.
 
-         trade_qty = min(market_orders%orders(1)%remaining_quantity, available)
-         if (trade_qty <= 0) exit
+         do while (market_orders%count > 0 .and. i <= limit_orders%count)
+            if (limit_orders%orders(i)%price /= best_price) exit
+            trade_qty = min(market_orders%orders(1)%remaining_quantity, limit_orders%orders(i)%visible_quantity)
+            if (trade_qty <= 0) then
+               i = i + 1
+               cycle
+            end if
 
-         call fill_at_price(limit_orders, trade_qty, best_price, filled)
-         if (filled <= 0) exit
+            call record_trade_if_present(market_orders%orders(1), limit_orders%orders(i), trade_qty, best_price, &
+               trades, timestamp_ms)
+            did_trade = .true.
+            last_trade_price = best_price
 
-         last_trade_price = best_price
-         market_orders%orders(1)%remaining_quantity = market_orders%orders(1)%remaining_quantity - filled
-         call market_orders%orders(1)%update_visibility()
-         if (market_orders%orders(1)%remaining_quantity <= 0) then
-            call remove_element(market_orders%orders, market_orders%count, 1)
-         end if
+            market_orders%orders(1)%remaining_quantity = market_orders%orders(1)%remaining_quantity - trade_qty
+            call market_orders%orders(1)%update_visibility()
+            limit_orders%orders(i)%remaining_quantity = limit_orders%orders(i)%remaining_quantity - trade_qty
+            call limit_orders%orders(i)%update_visibility()
+
+            if (limit_orders%orders(i)%remaining_quantity <= 0) then
+               call remove_element(limit_orders%orders, limit_orders%count, i)
+            else
+               i = i + 1
+            end if
+
+            if (market_orders%orders(1)%remaining_quantity <= 0) then
+               call remove_element(market_orders%orders, market_orders%count, 1)
+               exit
+            end if
+         end do
+
+         if (.not. did_trade) exit
          progressed = .true.
-         if (filled < trade_qty) exit
       end do
    end subroutine match_market_side
 
-   subroutine match_limit_once(buys, sells, last_trade_price, progressed)
+   subroutine match_limit_once(buys, sells, last_trade_price, progressed, trades, timestamp_ms)
       type(OrderCollection), intent(inout) :: buys
       type(OrderCollection), intent(inout) :: sells
       real(dp), intent(inout) :: last_trade_price
       logical, intent(out) :: progressed
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
+      integer(int64), intent(in), optional :: timestamp_ms
       integer :: trade_qty
       real(dp) :: execution_price
 
@@ -355,6 +400,8 @@ contains
       trade_qty = min(buys%orders(1)%visible_quantity, sells%orders(1)%visible_quantity)
       if (trade_qty <= 0) return
 
+      call record_trade_if_present(buys%orders(1), sells%orders(1), trade_qty, execution_price, &
+         trades, timestamp_ms)
       last_trade_price = execution_price
       buys%orders(1)%remaining_quantity = buys%orders(1)%remaining_quantity - trade_qty
       sells%orders(1)%remaining_quantity = sells%orders(1)%remaining_quantity - trade_qty
@@ -373,29 +420,102 @@ contains
       progressed = .true.
    end subroutine match_limit_once
 
-   subroutine match_market_orders_proc(this)
+   subroutine record_trade_if_present(order_a, order_b, trade_qty, trade_price, trades, timestamp_ms)
+      type(Order), intent(in) :: order_a
+      type(Order), intent(in) :: order_b
+      integer, intent(in) :: trade_qty
+      real(dp), intent(in) :: trade_price
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
+      integer(int64), intent(in), optional :: timestamp_ms
+      type(Trade) :: new_trade
+      type(Order) :: buy_order, sell_order
+
+      if (.not. present(trades)) return
+
+      if (trim(order_a%side) == "buy") then
+         buy_order = order_a
+         sell_order = order_b
+      else
+         buy_order = order_b
+         sell_order = order_a
+      end if
+
+      new_trade%timestamp_ms = 0_int64
+      if (present(timestamp_ms)) new_trade%timestamp_ms = timestamp_ms
+      new_trade%quantity = trade_qty
+      new_trade%price = trade_price
+      new_trade%buy_order_id = buy_order%order_id
+      new_trade%sell_order_id = sell_order%order_id
+      new_trade%buy_actor_id = buy_order%actor_id
+      new_trade%sell_actor_id = sell_order%actor_id
+      call append_trade(trades, new_trade)
+   end subroutine record_trade_if_present
+
+   subroutine append_trade(trades, new_trade)
+      type(Trade), allocatable, intent(inout) :: trades(:)
+      type(Trade), intent(in) :: new_trade
+      type(Trade), allocatable :: tmp(:)
+      integer :: n_old
+
+      if (.not. allocated(trades)) then
+         allocate(trades(1))
+         trades(1) = new_trade
+         return
+      end if
+
+      n_old = size(trades)
+      allocate(tmp(n_old + 1))
+      tmp(1:n_old) = trades
+      tmp(n_old + 1) = new_trade
+      call move_alloc(tmp, trades)
+   end subroutine append_trade
+
+   subroutine match_market_orders_proc(this, trades, timestamp_ms)
       class(OrderBook), intent(inout) :: this
       logical :: progressed
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
+      integer(int64), intent(in), optional :: timestamp_ms
 
       do while (this%buy_market_orders%count > 0 .and. this%sell_limit_orders%count > 0)
-         call match_market_side(this%buy_market_orders, this%sell_limit_orders, this%last_trade_price, progressed)
+         if (present(trades)) then
+            call match_market_side(this%buy_market_orders, this%sell_limit_orders, this%last_trade_price, progressed, &
+               trades, timestamp_ms)
+         else
+            call match_market_side(this%buy_market_orders, this%sell_limit_orders, this%last_trade_price, progressed)
+         end if
          if (.not. progressed) exit
       end do
 
       do while (this%sell_market_orders%count > 0 .and. this%buy_limit_orders%count > 0)
-         call match_market_side(this%sell_market_orders, this%buy_limit_orders, this%last_trade_price, progressed)
+         if (present(trades)) then
+            call match_market_side(this%sell_market_orders, this%buy_limit_orders, this%last_trade_price, progressed, &
+               trades, timestamp_ms)
+         else
+            call match_market_side(this%sell_market_orders, this%buy_limit_orders, this%last_trade_price, progressed)
+         end if
          if (.not. progressed) exit
       end do
    end subroutine match_market_orders_proc
 
-   subroutine match_limit_orders_proc(this)
+   subroutine match_limit_orders_proc(this, trades, timestamp_ms)
       class(OrderBook), intent(inout) :: this
       logical :: progressed
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
+      integer(int64), intent(in), optional :: timestamp_ms
 
       do while (this%buy_limit_orders%count > 0 .and. this%sell_limit_orders%count > 0)
-         call match_limit_once(this%buy_limit_orders, this%sell_limit_orders, this%last_trade_price, progressed)
+         if (present(trades)) then
+            call match_limit_once(this%buy_limit_orders, this%sell_limit_orders, this%last_trade_price, progressed, &
+               trades, timestamp_ms)
+         else
+            call match_limit_once(this%buy_limit_orders, this%sell_limit_orders, this%last_trade_price, progressed)
+         end if
          if (.not. progressed) exit
-         call this%match_market_orders()
+         if (present(trades)) then
+            call this%match_market_orders(trades=trades, timestamp_ms=timestamp_ms)
+         else
+            call this%match_market_orders()
+         end if
       end do
    end subroutine match_limit_orders_proc
 
@@ -623,10 +743,11 @@ contains
       end do
    end subroutine get_depth_snapshot_proc
 
-   subroutine apply_actions_proc(this, actions, params)
+   subroutine apply_actions_proc(this, actions, params, trades)
       class(OrderBook), intent(inout) :: this
       type(BookAction), intent(in) :: actions(:)
       type(MarketParams), intent(in) :: params
+      type(Trade), allocatable, intent(inout), optional :: trades(:)
       integer :: i
       character(len=8) :: k
 
@@ -634,14 +755,27 @@ contains
          k = trim(actions(i)%kind)
          select case (k)
          case ("add")
-            if (actions(i)%order_id >= 0) then
-               call add_order_with_id(this, actions(i)%side, actions(i)%order_type, actions(i)%quantity, params, &
-                  price=actions(i)%price, stop_price=actions(i)%stop_price, peak=actions(i)%peak, &
-                  order_time=actions(i)%timestamp, assigned_id=actions(i)%order_id)
+            if (present(trades)) then
+               if (actions(i)%order_id >= 0) then
+                  call add_order_with_id(this, actions(i)%side, actions(i)%order_type, actions(i)%quantity, params, &
+                     price=actions(i)%price, stop_price=actions(i)%stop_price, peak=actions(i)%peak, &
+                     order_time=actions(i)%timestamp, assigned_id=actions(i)%order_id, actor_id=actions(i)%actor_id, &
+                     trades=trades)
+               else
+                  call add_order_with_id(this, actions(i)%side, actions(i)%order_type, actions(i)%quantity, params, &
+                     price=actions(i)%price, stop_price=actions(i)%stop_price, peak=actions(i)%peak, &
+                     order_time=actions(i)%timestamp, actor_id=actions(i)%actor_id, trades=trades)
+               end if
             else
-               call add_order_with_id(this, actions(i)%side, actions(i)%order_type, actions(i)%quantity, params, &
-                  price=actions(i)%price, stop_price=actions(i)%stop_price, peak=actions(i)%peak, &
-                  order_time=actions(i)%timestamp)
+               if (actions(i)%order_id >= 0) then
+                  call add_order_with_id(this, actions(i)%side, actions(i)%order_type, actions(i)%quantity, params, &
+                     price=actions(i)%price, stop_price=actions(i)%stop_price, peak=actions(i)%peak, &
+                     order_time=actions(i)%timestamp, assigned_id=actions(i)%order_id, actor_id=actions(i)%actor_id)
+               else
+                  call add_order_with_id(this, actions(i)%side, actions(i)%order_type, actions(i)%quantity, params, &
+                     price=actions(i)%price, stop_price=actions(i)%stop_price, peak=actions(i)%peak, &
+                     order_time=actions(i)%timestamp, actor_id=actions(i)%actor_id)
+               end if
             end if
          case ("cancel")
             if (actions(i)%order_id >= 0) call this%cancel_order(actions(i)%order_id)
